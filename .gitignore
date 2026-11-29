@@ -1,0 +1,6 @@
+__pycache__/
+recordings/
+gain.json
+server.log*
+*.bak
+*.bak2

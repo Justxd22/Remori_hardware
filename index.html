@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi sensors</title>
+  <style>
+    body { max-width: 38rem; margin: 3rem auto; padding: 0 1rem; font: 1rem system-ui, sans-serif; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.125rem; }
+    section + section { margin-top: 2rem; border-top: 1px solid #ddd; padding-top: 1rem; }
+    #distance { margin: 1rem 0 0; font-size: 3.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+    [role="status"] { margin-top: .5rem; color: #454545; }
+    table { width: 100%; max-width: 24rem; border-collapse: collapse; table-layout: fixed; }
+    th, td { padding: .5rem 0; text-align: right; font-variant-numeric: tabular-nums; }
+    th:first-child { text-align: left; }
+    thead th:first-child { width: 52%; }
+    thead { border-bottom: 1px solid #ddd; }
+    meter { width: 100%; max-width: 24rem; height: 1.25rem; }
+    button { font: inherit; padding: .4rem .7rem; }
+    fieldset { margin: 1rem 0 0; max-width: 24rem; border: 1px solid #ddd; padding: .75rem 1rem 1rem; }
+    fieldset label { display: block; }
+    fieldset label + label { margin-top: .75rem; }
+    input[type="range"] { display: block; width: 100%; margin-top: .25rem; }
+    #record-toggle[data-recording] { background: #b3261e; color: #fff; border-color: #b3261e; }
+    #record-time { margin-left: .75rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+    #recordings { list-style: none; padding: 0; max-width: 32rem; }
+    #recordings li { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; padding: .5rem 0; border-bottom: 1px solid #ddd; }
+    #recordings .name { flex: 1 1 12rem; overflow-wrap: anywhere; }
+    #recordings .size { color: #454545; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Pi sensors</h1>
+    <section>
+      <h2>VL53L0X distance</h2>
+      <p id="distance">—</p>
+      <p id="distance-status" role="status">Connecting…</p>
+    </section>
+    <section>
+      <h2 id="mpu-title">MPU motion</h2>
+      <p id="mpu-status" role="status">Connecting…</p>
+      <table>
+        <thead><tr><th scope="col">Reading</th><th scope="col">X</th><th scope="col">Y</th><th scope="col">Z</th></tr></thead>
+        <tbody>
+          <tr id="acceleration"><th scope="row">Acceleration (m/s²)</th><td>—</td><td>—</td><td>—</td></tr>
+          <tr id="gyroscope"><th scope="row">Gyroscope (rad/s)</th><td>—</td><td>—</td><td>—</td></tr>
+        </tbody>
+      </table>
+      <p>Sensor temperature <span id="temperature">—</span></p>
+    </section>
+    <section>
+      <h2>INMP441 microphone</h2>
+      <p id="mic-level">—</p>
+      <meter id="mic-meter" min="-100" max="0" value="-100" aria-label="Microphone level in dBFS" hidden></meter>
+      <p id="mic-status" role="status">Connecting…</p>
+      <button id="audio-toggle" type="button">Play live audio</button>
+      <audio id="mic-audio" preload="none"></audio>
+      <p id="audio-status" role="status" hidden></p>
+      <fieldset>
+        <legend>Live audio boost</legend>
+        <label><input id="gain-auto" type="checkbox" checked> Automatic boost (raises quiet, distant sounds)</label>
+        <label for="gain-db">Manual boost <output id="gain-db-value" for="gain-db">12 dB</output>
+          <input id="gain-db" type="range" min="0" max="36" step="1" value="12" disabled>
+        </label>
+        <p id="gain-status" role="status">Loading…</p>
+      </fieldset>
+    </section>
+    <section>
+      <h2>Camera</h2>
+      <p>
+        <button id="record-toggle" type="button">Record video</button>
+        <span id="record-time" hidden></span>
+      </p>
+      <p id="camera-status" role="status">Connecting…</p>
+      <h3>Recordings</h3>
+      <ul id="recordings"></ul>
+      <p id="recordings-empty" hidden>No recordings yet.</p>
+      <p id="storage"></p>
+    </section>
+    <noscript>Enable JavaScript to view the live readings.</noscript>
+  </main>
+  <script>
+    function setText(id, text) {
+      const element = document.getElementById(id);
+      if (element.textContent !== text) element.textContent = text;
+    }
+
+    function showDistance(reading, message) {
+      setText('distance', reading?.status === 'ok' ? `${reading.distance_mm} mm` : '—');
+      setText('distance-status', reading?.status === 'out_of_range' ? 'Out of range' : message);
+    }
+
+    function showAxes(id, values) {
+      document.querySelectorAll(`#${id} td`).forEach((cell, index) => {
+        cell.textContent = values ? values[index].toFixed(2) : '—';
+      });
+    }
+
+    function showMpu(reading, message) {
+      if (reading?.model) setText('mpu-title', `${reading.model} motion`);
+      showAxes('acceleration', reading?.acceleration_m_s2);
+      showAxes('gyroscope', reading?.gyroscope_rad_s);
+      setText('temperature', reading?.status === 'ok' ? `${reading.temperature_c.toFixed(1)} °C` : '—');
+      setText('mpu-status', message);
+    }
+
+    function showMic(reading, message) {
+      const available = reading?.status === 'ok';
+      const meter = document.getElementById('mic-meter');
+      meter.hidden = !available;
+      if (available) meter.value = reading.level_dbfs;
+      const boost = available && reading.gain_db != null ? ` · boost +${reading.gain_db.toFixed(0)} dB` : '';
+      setText('mic-level', available ? `${reading.level_dbfs.toFixed(1)} dBFS input${boost}` : '—');
+      setText('mic-status', reading?.status === 'no_signal' ? 'No signal on the left channel' : message);
+    }
+
+    const audio = document.getElementById('mic-audio');
+    const audioToggle = document.getElementById('audio-toggle');
+
+    function showAudioStatus(message) {
+      setText('audio-status', message);
+      document.getElementById('audio-status').hidden = !message;
+    }
+
+    function stopAudio(message = '') {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      setText('audio-toggle', 'Play live audio');
+      showAudioStatus(message);
+    }
+
+    audioToggle.addEventListener('click', () => {
+      if (audio.hasAttribute('src')) {
+        stopAudio();
+        return;
+      }
+      audio.src = '/api/mic/audio';
+      setText('audio-toggle', 'Stop audio');
+      showAudioStatus('Connecting…');
+      audio.play().catch(error => {
+        if (error.name !== 'AbortError' && audio.hasAttribute('src')) {
+          stopAudio('Could not play the live audio.');
+        }
+      });
+    });
+    audio.addEventListener('playing', () => showAudioStatus('Playing live audio'));
+    audio.addEventListener('ended', () => stopAudio('The audio stream ended.'));
+    audio.addEventListener('error', () => {
+      if (audio.hasAttribute('src')) stopAudio('Could not play the live audio.');
+    });
+
+    const gainAuto = document.getElementById('gain-auto');
+    const gainDb = document.getElementById('gain-db');
+
+    function showGain(settings, message) {
+      if (settings) {
+        gainAuto.checked = settings.mode === 'auto';
+        gainDb.value = settings.manual_gain_db;
+        gainDb.disabled = gainAuto.checked;
+        setText('gain-db-value', `${settings.manual_gain_db} dB`);
+      }
+      setText('gain-status', message);
+    }
+
+    async function saveGain(change) {
+      try {
+        const response = await fetch('/api/mic/gain', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(change),
+          signal: AbortSignal.timeout(4000),
+        });
+        const settings = await response.json();
+        if (!response.ok) throw new Error(settings.message);
+        showGain(settings, 'Saved');
+      } catch {
+        showGain(null, 'Could not save the boost setting');
+      }
+    }
+
+    gainAuto.addEventListener('change', () => {
+      gainDb.disabled = gainAuto.checked;
+      saveGain({ mode: gainAuto.checked ? 'auto' : 'manual' });
+    });
+    gainDb.addEventListener('input', () => setText('gain-db-value', `${gainDb.value} dB`));
+    gainDb.addEventListener('change', () => saveGain({ mode: 'manual', gain_db: Number(gainDb.value) }));
+
+    fetch('/api/mic/gain', { signal: AbortSignal.timeout(4000) })
+      .then(response => response.json())
+      .then(settings => showGain(settings, 'The boost applies to the live audio.'))
+      .catch(() => showGain(null, 'Cannot load the boost setting'));
+
+    const recordToggle = document.getElementById('record-toggle');
+    let cameraState = null;
+    let lastSaved = null;
+
+    function clock(seconds) {
+      const m = Math.floor(seconds / 60), s = seconds % 60;
+      return `${m}:${String(s).padStart(2, '0')}`;
+    }
+
+    function megabytes(bytes) {
+      return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${(bytes / 1e6).toFixed(1)} MB`;
+    }
+
+    function showCamera(reading, message) {
+      const state = reading?.status;
+      cameraState = state;
+      const recording = state === 'recording';
+      recordToggle.toggleAttribute('data-recording', recording);
+      recordToggle.disabled = !reading || state === 'starting' || state === 'processing';
+      setText('record-toggle', recording ? 'Stop recording' : 'Record video');
+      const time = document.getElementById('record-time');
+      time.hidden = !recording;
+      if (recording) setText('record-time', `● ${clock(reading.elapsed_s)}`);
+      const labels = { idle: 'Ready', recording: 'Recording…', starting: 'Starting the camera…', processing: 'Saving the video…' };
+      setText('camera-status', !reading ? message : reading.message || labels[state] || message);
+      if (reading?.last_file && reading.last_file !== lastSaved) {
+        lastSaved = reading.last_file;
+        loadRecordings();
+      }
+    }
+
+    async function cameraCommand(action) {
+      recordToggle.disabled = true;
+      try {
+        const response = await fetch(`/api/camera/${action}`, { method: 'POST', signal: AbortSignal.timeout(10000) });
+        const reply = await response.json();
+        if (!response.ok) setText('camera-status', reply.message || 'The camera did not respond.');
+      } catch {
+        setText('camera-status', 'Cannot reach the server');
+      }
+      await update('/api/camera', showCamera);
+    }
+
+    recordToggle.addEventListener('click', () => cameraCommand(cameraState === 'recording' ? 'stop' : 'start'));
+
+    async function loadRecordings() {
+      try {
+        const response = await fetch('/api/camera/recordings', { signal: AbortSignal.timeout(4000) });
+        const { recordings, free_bytes } = await response.json();
+        const list = document.getElementById('recordings');
+        list.replaceChildren(...recordings.map(file => {
+          const item = document.createElement('li');
+          const name = document.createElement('span');
+          name.className = 'name';
+          name.textContent = file.name;
+          const size = document.createElement('span');
+          size.className = 'size';
+          size.textContent = megabytes(file.size_bytes);
+          const link = document.createElement('a');
+          link.href = `/recordings/${encodeURIComponent(file.name)}`;
+          link.download = file.name;
+          link.textContent = 'Download';
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.textContent = 'Delete';
+          remove.setAttribute('aria-label', `Delete ${file.name}`);
+          remove.addEventListener('click', async () => {
+            // Ask for a second click so a stray tap doesn't delete a video.
+            if (!remove.dataset.armed) {
+              remove.dataset.armed = 'yes';
+              remove.textContent = 'Confirm delete';
+              setTimeout(() => { delete remove.dataset.armed; remove.textContent = 'Delete'; }, 4000);
+              return;
+            }
+            remove.disabled = true;
+            await fetch('/api/camera/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: file.name }),
+            }).catch(() => {});
+            loadRecordings();
+          });
+          item.append(name, size, link, remove);
+          return item;
+        }));
+        document.getElementById('recordings-empty').hidden = recordings.length > 0;
+        setText('storage', `${megabytes(free_bytes)} free on the Pi`);
+      } catch {
+        setText('storage', 'Cannot load the recordings');
+      }
+    }
+
+    async function update(path, display) {
+      try {
+        const response = await fetch(path, { signal: AbortSignal.timeout(4000) });
+        const reading = await response.json();
+        display(reading, reading.status === 'ok' ? 'Live' : 'Sensor unavailable');
+      } catch {
+        display(null, 'Cannot reach the server');
+      }
+    }
+
+    async function refresh(path, display) {
+      await update(path, display);
+      setTimeout(() => refresh(path, display), 500);
+    }
+
+    refresh('/api/distance', showDistance);
+    refresh('/api/mpu', showMpu);
+    refresh('/api/mic', showMic);
+    refresh('/api/camera', showCamera);
+    loadRecordings();
+  </script>
+</body>
+</html>
